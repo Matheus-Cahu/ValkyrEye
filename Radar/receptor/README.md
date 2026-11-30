@@ -84,6 +84,11 @@ O IP informado precisa estar acessível pela rede Wi-Fi da placa. No Docker do
 projeto, a porta externa padrão da API é 8080; para usar 3000, ajuste
 `API_PORT=3000` no `.env` do servidor e recrie o serviço da API.
 
+Prefira apontar o receptor direto para a API (porta 8080). A porta 3000 costuma
+ser o servidor de desenvolvimento do React, que só repassa GET à API quando a
+requisição tem cabeçalho `Accept`; o sketch envia `Accept: application/json`
+por isso, mas sem ele o `GET /radares/radar-01` responde 404 nessa porta.
+
 ## Validação
 
 O contrato foi conferido com o código local da API e os parâmetros de rádio

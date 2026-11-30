@@ -36,6 +36,8 @@ int apiRequest(const char* method, const String& path, const String& payload = "
   http.setConnectTimeout(3000);
   http.setTimeout(5000);
   http.addHeader("Content-Type", "application/json");
+  // Sem Accept, o proxy do React (porta 3000) nao repassa GET para a API e responde 404.
+  http.addHeader("Accept", "application/json");
   Serial.printf("%s %s%s\n", method, apiBaseUrl.c_str(), path.c_str());
   if (payload.length()) Serial.println(payload);
   int status = String(method) == "GET" ? http.GET() : http.POST(payload);
