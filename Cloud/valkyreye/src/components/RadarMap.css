@@ -436,6 +436,26 @@
   color: var(--alert-ring);
 }
 
+.ocorrencia-video {
+  margin: 0 0 10px;
+}
+
+.ocorrencia-video video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 6px;
+  background: #000;
+}
+
+.ocorrencia-video figcaption {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .signature {
   margin: 0 0 10px;
 }

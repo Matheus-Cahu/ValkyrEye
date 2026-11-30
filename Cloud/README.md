@@ -40,8 +40,7 @@ O fluxo completo do sistema está em [Arquitetura](../docs/ARQUITETURA.md).
 | Prisma Studio | [api/prisma/](api/prisma/) | Interface web para visualizar e editar o banco durante o desenvolvimento. Roda na máquina local, fora dos containers. |
 | `valkyreye` | [valkyreye/](valkyreye/) | Front-end React com o mapa dos radares em torno da central. |
 
-Ainda não implementados: upload e armazenamento das imagens, classificação e
-autenticação na API. Até lá, a API não deve ser exposta fora de uma rede
+Ainda não implementados: classificação das imagens e autenticação na API. Até lá, a API não deve ser exposta fora de uma rede
 confiável.
 
 ### Organização
@@ -51,6 +50,7 @@ Cloud/
 ├── docker-compose.yml   serviços db, mqtt e api
 ├── .env.example         modelo das variáveis (copiar para .env)
 ├── db/init.sql          schema do banco (fonte da verdade)
+├── db/02-videos.sql     tabela dos vídeos do drone
 ├── mosquitto/
 │   ├── mosquitto.conf   configuração do broker
 │   ├── acl              permissões por usuário
@@ -65,7 +65,7 @@ Cloud/
 │       ├── http.js      validação e tradução de erros do banco
 │       ├── mqtt.js      assinante MQTT que grava as ocorrências
 │       ├── earthengine.js  mosaico Sentinel-2 via Google Earth Engine
-│       └── routes/      radares.js, ocorrencias.js e satelite.js
+│       └── routes/      radares.js, ocorrencias.js, videos.js e satelite.js
 └── valkyreye/
     └── src/
         ├── App.js       página, atualização periódica e estado
@@ -83,7 +83,7 @@ Cloud/
 ## Modelo de dados
 
 ```text
-radares 1 ──── N ocorrencias
+radares 1 ──── N ocorrencias 1 ──── 0..1 videos
 ```
 
 **`radares`**
@@ -103,6 +103,18 @@ radares 1 ──── N ocorrencias
 | `timestamp` | `TIMESTAMPTZ` | Padrão: horário da inserção. |
 | `analisada` | `BOOLEAN` | Padrão: `false`. |
 | `assinatura` | `JSONB` | Vetor de tuplas `[ângulo_graus, distância_cm]`, ex.: `[[45, 310], [50, 185.5]]`. De 1 a 1000 tuplas, ângulo entre 0 e 360 e distância não negativa. |
+
+**`videos`** ([db/02-videos.sql](db/02-videos.sql))
+
+| Coluna | Tipo | Regras |
+| --- | --- | --- |
+| `ocorrencia` | `BIGINT` (PK, FK) | Ocorrência verificada pelo drone. Removida junto com a ocorrência. |
+| `recebido_em` | `TIMESTAMPTZ` | Horário do último envio. |
+| `tamanho_bruto` | `INTEGER` | Bytes do H.264 bruto recebido. |
+| `mp4` | `BYTEA` | Vídeo convertido para MP4, servido ao navegador. |
+
+As ocorrências retornadas pela API trazem `video_recebido_em` (horário do
+vídeo ou `null`).
 
 As restrições ficam no banco (`CHECK`, chave estrangeira) e são repetidas na
 API para devolver mensagens claras. O formato de cada tupla da assinatura é
@@ -127,6 +139,9 @@ Base: `http://localhost:8080`. Corpos em JSON. Erros respondem
 | `POST` | `/ocorrencias` | Cria (`radar`, `assinatura`; opcionais `timestamp` ISO 8601 e `analisada`) |
 | `PATCH` | `/ocorrencias/:id` | Altera qualquer campo, ex.: `{"analisada": true}` |
 | `DELETE` | `/ocorrencias/:id` | Remove |
+| `PUT` | `/ocorrencias/:id/video?fps=15` | Recebe o H.264 bruto do drone (`application/octet-stream`, até 1 MB), converte para MP4 com ffmpeg e grava; substitui o anterior. 201, 404 sem a ocorrência, 422 se nenhum quadro puder ser decodificado |
+| `GET` | `/ocorrencias/:id/video` | MP4 do vídeo, com suporte a `Range` |
+| `DELETE` | `/ocorrencias/:id/video` | Remove o vídeo |
 | `GET` | `/satelite?lat=&lon=&raio=` | PNG 1024×1024 do quadrado de lado `2·raio` m (100–20 000) centrado no ponto, norte para cima. 503 se o Earth Engine não estiver configurado, 502 se ele falhar |
 
 Exemplo:
@@ -368,6 +383,11 @@ pendentes, a última registrada) com a data e um desenho da `assinatura`:
   referência; escala mínima de 4 m, o alcance do HC-SR04). Distância `0` é
   tratada como "sem eco" e deixa a fatia vazia.
 
+Se a ocorrência tiver vídeo do drone, ele aparece logo abaixo da assinatura,
+em repetição e sem som, com controles e o horário de recebimento. A lista de
+pendentes é consultada a cada 10 segundos, então um vídeo que chega depois da
+ocorrência aparece na atualização seguinte.
+
 **Marcar como analisada** grava `analisada: true` em todas as pendentes do
 radar (`PATCH /ocorrencias/:id`), e o alerta some.
 
@@ -411,6 +431,13 @@ quando o volume `pgdata` é criado.
 3. Atualize o schema do Prisma: `cd api && npm run db:pull`.
 4. Ajuste a validação em `api/src/routes/` e a documentação acima.
 
+Para criar a tabela `videos` em um banco que já existia:
+
+```bash
+docker compose exec -T db psql -U valkyreye -d valkyreye < db/02-videos.sql
+docker compose up -d --build api   # a imagem passa a incluir o ffmpeg
+```
+
 Não use `prisma migrate`: o `schema.prisma` não representa as restrições
 `CHECK` e serviria de base para migrações incompletas.
 
@@ -436,6 +463,23 @@ PGHOST=localhost PGPORT=5432 PGUSER=valkyreye PGPASSWORD=<senha> \
 ```
 
 Sem `MQTT_URL`, a API sobe sem o recebimento via MQTT.
+
+## Vídeo do drone
+
+O receptor da central ([Radar/receptor](../Radar/receptor/README.md)) recebe
+por BLE o clipe de 1 s gravado pelo [ControleDrone](../Drone/README.md) e o envia
+com `PUT /ocorrencias/:id/video`. O clipe é o fluxo H.264 bruto da porta 11111
+do Tello; a API o recodifica para MP4 (`libx264`, `yuv420p`, `faststart`) para
+os navegadores reproduzirem. O clipe precisa conter SPS/PPS e um quadro-chave;
+sem eles a API responde 422.
+
+Teste sem drone:
+
+```bash
+ffmpeg -f lavfi -i testsrc=size=640x480:rate=15 -t 1 -c:v libx264 -f h264 teste.h264
+curl -X PUT localhost:8080/ocorrencias/1/video \
+  -H 'Content-Type: application/octet-stream' --data-binary @teste.h264
+```
 
 ## Integração com o Raspberry Pi
 

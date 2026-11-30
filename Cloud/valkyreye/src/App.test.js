@@ -300,6 +300,28 @@ describe("ocorrências", () => {
     expect(await within(dialog).findByText("Analisada")).toBeInTheDocument();
   });
 
+  test("janela mostra o vídeo do drone quando a ocorrência tem um", async () => {
+    ocorrencias = [{ ...pendente, video_recebido_em: "2026-11-09T18:01:00.000Z" }];
+    render(<App />);
+    await screen.findByRole("button", { name: /radar-02, com ocorrência pendente/ });
+    tap(screen.getByText("radar-02"), 400 + 50 * PX_PER_M, 300);
+    const dialog = screen.getByRole("dialog", { name: "Radar radar-02" });
+    const video = dialog.querySelector("video");
+    expect(video).toHaveAttribute(
+      "src",
+      `/ocorrencias/7/video?v=${encodeURIComponent("2026-11-09T18:01:00.000Z")}`
+    );
+    expect(within(dialog).getByText(/Vídeo do drone/)).toBeInTheDocument();
+  });
+
+  test("ocorrência sem vídeo do drone informa na janela", async () => {
+    ocorrencias = [{ ...pendente, video_recebido_em: null }];
+    render(<App />);
+    await screen.findByRole("button", { name: /radar-02, com ocorrência pendente/ });
+    tap(screen.getByText("radar-02"), 400 + 50 * PX_PER_M, 300);
+    expect(screen.getByText("Sem vídeo do drone para esta ocorrência.")).toBeInTheDocument();
+  });
+
   test("radar sem ocorrências informa na janela", async () => {
     render(<App />);
     const label = await screen.findByText("radar-01");

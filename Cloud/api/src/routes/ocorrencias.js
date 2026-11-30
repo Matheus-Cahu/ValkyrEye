@@ -41,7 +41,10 @@ const fields = {
   assinatura,
 };
 
-const COLUMNS = 'id, radar, "timestamp", analisada, assinatura';
+// video_recebido_em: horário do vídeo do drone, ou null se ainda não houver.
+const COLUMNS =
+  'id, radar, "timestamp", analisada, assinatura, ' +
+  "(SELECT recebido_em FROM videos v WHERE v.ocorrencia = ocorrencias.id) AS video_recebido_em";
 
 /** Insere uma ocorrência já validada. Usada pela rota POST e pelo MQTT. */
 export async function inserirOcorrencia(o) {

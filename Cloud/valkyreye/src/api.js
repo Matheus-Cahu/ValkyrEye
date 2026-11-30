@@ -55,3 +55,13 @@ export function fetchOcorrencias(filters, signal) {
 export function updateOcorrencia(id, changes) {
   return request(`/ocorrencias/${encodeURIComponent(id)}`, { method: "PATCH", body: changes });
 }
+
+/**
+ * Endereço do vídeo do drone de uma ocorrência (null se ainda não houver).
+ * O horário de recebimento entra na URL para um vídeo novo não vir do cache.
+ */
+export function videoUrl(ocorrencia) {
+  if (!ocorrencia.video_recebido_em) return null;
+  const versao = encodeURIComponent(ocorrencia.video_recebido_em);
+  return `${BASE_URL}/ocorrencias/${encodeURIComponent(ocorrencia.id)}/video?v=${versao}`;
+}
