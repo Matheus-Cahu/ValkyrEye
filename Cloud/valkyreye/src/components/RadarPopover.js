@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fetchOcorrencias } from "../api";
+import { fetchOcorrencias, videoUrl } from "../api";
 import { formatDirection, formatDistance } from "./format";
 import SignatureView from "./SignatureView";
 
@@ -34,6 +34,37 @@ function useShownOcorrencia(radarId, pending) {
 
   if (hasPending) return { ocorrencia: pending[0] };
   return last.radarId === radarId ? last : { ocorrencia: undefined };
+}
+
+/** Clipe gravado pelo drone ao verificar a ocorrência. */
+function DroneVideo({ ocorrencia }) {
+  const src = videoUrl(ocorrencia);
+  const [failed, setFailed] = useState(null);
+  if (!src) {
+    return <p className="radar-popover-hint">Sem vídeo do drone para esta ocorrência.</p>;
+  }
+  return (
+    <figure className="ocorrencia-video">
+      {failed === src ? (
+        <p className="radar-popover-error" role="alert">Não foi possível carregar o vídeo.</p>
+      ) : (
+        <video
+          key={src}
+          src={src}
+          controls
+          autoPlay
+          muted
+          loop
+          playsInline
+          preload="auto"
+          onError={() => setFailed(src)}
+        />
+      )}
+      <figcaption>
+        Vídeo do drone · {formatTime(ocorrencia.video_recebido_em)}
+      </figcaption>
+    </figure>
+  );
 }
 
 function OcorrenciaSection({ radarId, pending, onMarkAnalyzed }) {
@@ -75,6 +106,7 @@ function OcorrenciaSection({ radarId, pending, onMarkAnalyzed }) {
         </p>
       )}
       <SignatureView assinatura={ocorrencia.assinatura} />
+      <DroneVideo ocorrencia={ocorrencia} />
       {marking.error && (
         <p className="radar-popover-error" role="alert">
           Não foi possível marcar: {marking.error}

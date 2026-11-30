@@ -9,6 +9,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./db/02-videos.sql:/docker-entrypoint-initdb.d/02-videos.sql:ro
     ports:
       # Exposto só na máquina local, para inspeção com psql.
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"

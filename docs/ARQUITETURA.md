@@ -38,6 +38,16 @@ Como o Pi usa Wi-Fi para controlar e receber vídeo do Tello, o upload à nuvem
 precisa de outra conexão (Ethernet, celular ou segundo adaptador Wi-Fi) ou ser
 feito depois do pouso e da troca de rede.
 
+### Perfil atual: ESP32 + BLE
+
+Na implementação atual, o receptor LoRa da central registra a ocorrência na API
+e publica por BLE uma missão com a direção (a partir do norte) e a distância do
+radar. Um ESP32 na base ([Drone/ControleDrone.ino](../Drone/ControleDrone.ino))
+comanda o Tello até o radar, grava 1 s de vídeo, volta e devolve o vídeo ao
+receptor por BLE, que o envia à API (`PUT /ocorrencias/:id/video`). O painel
+mostra o vídeo na janela do radar. Esse perfil depende do posicionamento visual
+do Tello e deve ser validado em distâncias curtas.
+
 ## Cadastro necessário para cada sensor
 
 | Campo | Uso |

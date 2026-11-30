@@ -1,6 +1,8 @@
 FROM node:22-alpine
 
 WORKDIR /app
+# ffmpeg converte o H.264 bruto do drone em MP4 (rota /ocorrencias/:id/video).
+RUN apk add --no-cache ffmpeg
 ENV NODE_ENV=production
 
 COPY package.json package-lock.json ./

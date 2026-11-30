@@ -5,6 +5,7 @@ import { mqttStatus, startMqtt } from "./mqtt.js";
 import { ocorrencias } from "./routes/ocorrencias.js";
 import { radares } from "./routes/radares.js";
 import { satelite } from "./routes/satelite.js";
+import { videos } from "./routes/videos.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -16,6 +17,7 @@ app.get("/health", async (req, res) => {
 });
 
 app.use("/radares", radares);
+app.use("/ocorrencias/:id/video", videos);
 app.use("/ocorrencias", ocorrencias);
 app.use("/satelite", satelite);
 
