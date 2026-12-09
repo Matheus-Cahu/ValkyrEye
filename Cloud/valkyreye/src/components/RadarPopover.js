@@ -13,27 +13,43 @@ const PADDING_Y = 28;
 const formatTime = (iso) =>
   new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 
+// shortcut: só as últimas 100 ocorrências do radar entram no desenho; um arco
+// sem leitura entre elas some. Se incomodar, a API pode devolver a última por arco.
+const RECENT_LIMIT = 100;
+
 /**
- * Ocorrência a mostrar: a pendente mais recente ou, sem pendentes, a última
- * registrada (consultada na API). `undefined` enquanto carrega.
+ * Ocorrências a mostrar, mais recentes primeiro: as pendentes ou, sem
+ * pendentes, as últimas registradas no banco. `rows` é `undefined` enquanto carrega.
  */
-function useShownOcorrencia(radarId, pending) {
-  const [last, setLast] = useState({ radarId: null, ocorrencia: undefined });
+function useShownOcorrencias(radarId, pending) {
+  const [last, setLast] = useState({ radarId: null, rows: undefined });
   const hasPending = pending.length > 0;
 
   useEffect(() => {
     if (hasPending) return undefined;
     const controller = new AbortController();
-    fetchOcorrencias({ radar: radarId, limit: 1 }, controller.signal)
-      .then((rows) => setLast({ radarId, ocorrencia: rows[0] ?? null }))
+    fetchOcorrencias({ radar: radarId, limit: RECENT_LIMIT }, controller.signal)
+      .then((rows) => setLast({ radarId, rows }))
       .catch((err) => {
-        if (err.name !== "AbortError") setLast({ radarId, ocorrencia: null, error: err.message });
+        if (err.name !== "AbortError") setLast({ radarId, rows: [], error: err.message });
       });
     return () => controller.abort();
   }, [radarId, hasPending]);
 
-  if (hasPending) return { ocorrencia: pending[0] };
-  return last.radarId === radarId ? last : { ocorrencia: undefined };
+  if (hasPending) return { rows: pending };
+  return last.radarId === radarId ? last : { rows: undefined };
+}
+
+/** Leituras das ocorrências (mais recentes primeiro), só a mais recente de cada ângulo. */
+function latestPerArc(list) {
+  const seen = new Set();
+  return list
+    .flatMap((o) => o.assinatura)
+    .filter(([angle]) => {
+      if (seen.has(angle)) return false;
+      seen.add(angle);
+      return true;
+    });
 }
 
 /** Clipe gravado pelo drone ao verificar a ocorrência. */
@@ -68,13 +84,14 @@ function DroneVideo({ ocorrencia }) {
 }
 
 function OcorrenciaSection({ radarId, pending, onMarkAnalyzed }) {
-  const { ocorrencia, error } = useShownOcorrencia(radarId, pending);
+  const { rows, error } = useShownOcorrencias(radarId, pending);
   const [marking, setMarking] = useState({ busy: false, error: null });
 
-  if (ocorrencia === undefined) {
+  if (rows === undefined) {
     return <p className="radar-popover-hint">Carregando ocorrências…</p>;
   }
-  if (ocorrencia === null) {
+  const ocorrencia = rows[0];
+  if (!ocorrencia) {
     return (
       <p className="radar-popover-hint">
         {error ? `Falha ao consultar ocorrências: ${error}` : "Nenhuma ocorrência registrada."}
@@ -85,7 +102,7 @@ function OcorrenciaSection({ radarId, pending, onMarkAnalyzed }) {
   const mark = async () => {
     setMarking({ busy: true, error: null });
     try {
-      await onMarkAnalyzed(pending.map((o) => o.id));
+      await onMarkAnalyzed(pending);
       setMarking({ busy: false, error: null });
     } catch (err) {
       setMarking({ busy: false, error: err.message });
@@ -102,10 +119,11 @@ function OcorrenciaSection({ radarId, pending, onMarkAnalyzed }) {
       </div>
       {pending.length > 1 && (
         <p className="radar-popover-hint">
-          {pending.length} ocorrências pendentes; mostrando a mais recente.
+          {pending.length} ocorrências pendentes; mostrando a mais recente de cada arco e o
+          vídeo da última.
         </p>
       )}
-      <SignatureView assinatura={ocorrencia.assinatura} />
+      <SignatureView assinatura={latestPerArc(rows)} />
       <DroneVideo ocorrencia={ocorrencia} />
       {marking.error && (
         <p className="radar-popover-error" role="alert">
@@ -245,7 +263,11 @@ export default function RadarPopover({
           )}
 
           {!editing && (
-            <OcorrenciaSection radarId={radar.id} pending={pending} onMarkAnalyzed={onMarkAnalyzed} />
+            <OcorrenciaSection
+              radarId={radar.id}
+              pending={pending}
+              onMarkAnalyzed={onMarkAnalyzed}
+            />
           )}
 
           <div className="radar-popover-actions">

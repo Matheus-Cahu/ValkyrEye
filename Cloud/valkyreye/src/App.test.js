@@ -300,6 +300,51 @@ describe("ocorrências", () => {
     expect(await within(dialog).findByText("Analisada")).toBeInTheDocument();
   });
 
+  test("pendentes aparecem juntas, só a mais recente de cada arco, no seu ângulo", async () => {
+    ocorrencias = [
+      { ...pendente, id: "9", timestamp: "2026-11-09T18:02:00.000Z", assinatura: [[60, 85.4]] },
+      { ...pendente, id: "8", timestamp: "2026-11-09T18:01:00.000Z", assinatura: [[0, 120]] },
+      // Mesmo arco de 60°, mais antiga: fica de fora.
+      { ...pendente, id: "6", timestamp: "2026-11-09T18:00:00.000Z", assinatura: [[60, 300]] },
+    ];
+    render(<App />);
+    await screen.findByRole("button", { name: /radar-02, com ocorrência pendente/ });
+    tap(screen.getByText("radar-02"), 400 + 50 * PX_PER_M, 300);
+    const dialog = screen.getByRole("dialog", { name: "Radar radar-02" });
+    const arcs = dialog.querySelectorAll(".signature-arc");
+    expect(arcs).toHaveLength(2);
+    expect(within(dialog).getByText(/3 ocorrências pendentes/)).toBeInTheDocument();
+    // Setor de 0° centrado no topo: começa à esquerda do centro (x < 110).
+    const [x0] = arcs[1].getAttribute("d").split(" ").slice(1, 3).map(Number);
+    expect(x0).toBeLessThan(110);
+    expect(arcs[0]).toHaveTextContent("60°: 85,4 cm");
+
+    // Depois de marcar, os arcos continuam na janela, inclusive ao reabrir (vêm do banco).
+    fireEvent.click(within(dialog).getByRole("button", { name: "Marcar 3 como analisadas" }));
+    expect(await within(dialog).findByText("Analisada")).toBeInTheDocument();
+    expect(dialog.querySelectorAll(".signature-arc")).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Fechar" }));
+    tap(screen.getByText("radar-02"), 400 + 50 * PX_PER_M, 300);
+    const reopened = screen.getByRole("dialog", { name: "Radar radar-02" });
+    expect(reopened.querySelectorAll(".signature-arc")).toHaveLength(2);
+  });
+
+  test("sem pendentes, mostra a última leitura de cada arco registrada no banco", async () => {
+    ocorrencias = [
+      { ...pendente, id: "3", analisada: true, timestamp: "2026-11-09T18:02:00.000Z", assinatura: [[30, 90]] },
+      { ...pendente, id: "2", analisada: true, timestamp: "2026-11-09T18:01:00.000Z", assinatura: [[150, 200]] },
+      { ...pendente, id: "1", analisada: true, timestamp: "2026-11-09T18:00:00.000Z", assinatura: [[30, 300]] },
+    ];
+    render(<App />);
+    const label = await screen.findByText("radar-02");
+    tap(label, 400 + 50 * PX_PER_M, 300);
+    const dialog = screen.getByRole("dialog", { name: "Radar radar-02" });
+    expect(await within(dialog).findByText("Analisada")).toBeInTheDocument();
+    const arcs = dialog.querySelectorAll(".signature-arc");
+    expect(arcs).toHaveLength(2);
+    expect(arcs[0]).toHaveTextContent("30°: 90 cm");
+  });
+
   test("janela mostra o vídeo do drone quando a ocorrência tem um", async () => {
     ocorrencias = [{ ...pendente, video_recebido_em: "2026-11-09T18:01:00.000Z" }];
     render(<App />);

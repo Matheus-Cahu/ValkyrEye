@@ -93,14 +93,15 @@ function useOcorrenciasPendentes() {
     };
   }, []);
 
-  const markAnalyzed = useCallback(async (ids) => {
+  const markAnalyzed = useCallback(async (list) => {
     revision.current += 1;
     const results = await Promise.allSettled(
-      ids.map((id) => updateOcorrencia(id, { analisada: true }))
+      list.map((o) => updateOcorrencia(o.id, { analisada: true }))
     );
     revision.current += 1;
-    const done = new Set(ids.filter((_, i) => results[i].status === "fulfilled"));
-    setPending((prev) => prev.filter((o) => !done.has(o.id)));
+    const done = list.filter((_, i) => results[i].status === "fulfilled");
+    const doneIds = new Set(done.map((o) => o.id));
+    setPending((prev) => prev.filter((o) => !doneIds.has(o.id)));
     const failed = results.find((r) => r.status === "rejected");
     if (failed) throw failed.reason;
   }, []);

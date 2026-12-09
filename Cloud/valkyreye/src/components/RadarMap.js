@@ -255,7 +255,7 @@ function ZoomControls({ onZoomIn, onZoomOut, onFit, satelliteControl }) {
  * `satellite` ({ href, raio }) desenha a imagem sob a grade;
  * `satelliteControl` ({ active, busy, onToggle }) mostra o botão da camada.
  * `alerts` mapeia id do radar para suas ocorrências pendentes (mais recentes
- * primeiro); `onMarkAnalyzed(ids)` as marca como analisadas.
+ * primeiro); `onMarkAnalyzed(ocorrencias)` as marca como analisadas.
  */
 export default function RadarMap({
   radares,

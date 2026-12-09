@@ -1,8 +1,8 @@
-// Desenho da assinatura de uma ocorrência: o radar no centro e, ao redor,
-// um arco por leitura. O vetor [ângulo_graus, distância_cm] é dividido em
-// fatias iguais de 360°/n, na ordem recebida, começando no topo e seguindo
-// no sentido horário. Cada arco azul fica à distância medida do centro;
-// leituras com distância 0 (sem eco) deixam a fatia vazia.
+// Desenho da assinatura: o radar no centro e, ao redor, um arco por leitura
+// [ângulo_graus, distância_cm]. Cada leitura ocupa um setor de 30° centrado no
+// seu ângulo (0° no topo, sentido horário), como os setores do scanner LoRa.
+// O arco azul fica à distância medida do centro; leituras com distância 0
+// (sem eco) deixam o setor vazio.
 
 const SIZE = 220;
 const C = SIZE / 2;
@@ -11,6 +11,9 @@ const R_RADAR = 9;
 const R_INNER = R_RADAR + 5;
 /** Alcance mínimo da escala: o do HC-SR04. */
 const MIN_RANGE_CM = 400;
+/** Largura de um setor do scanner (receptor.ino: setor * 30). */
+const SECTOR_DEG = 30;
+const GAP_DEG = 2;
 
 function polar(r, degrees) {
   const rad = ((degrees - 90) * Math.PI) / 180;
@@ -59,8 +62,8 @@ export function signatureScale(assinatura) {
 
 export default function SignatureView({ assinatura }) {
   const n = assinatura.length;
-  const slice = 360 / n;
-  const gap = Math.min(slice * 0.15, 2);
+  const start = (angle) => angle - SECTOR_DEG / 2 + GAP_DEG / 2;
+  const end = (angle) => angle + SECTOR_DEG / 2 - GAP_DEG / 2;
   const { range, step } = signatureScale(assinatura);
   const radius = (cm) => R_INNER + (Math.min(cm, range) / range) * (R_OUTER - R_INNER);
 
@@ -76,17 +79,13 @@ export default function SignatureView({ assinatura }) {
   return (
     <figure className="signature">
       <svg viewBox={`0 0 ${SIZE} ${SIZE}`} role="img" aria-label={`Assinatura: ${summary}`}>
-        {assinatura.map(([, d], i) => {
-          const a0 = i * slice + gap / 2;
-          const a1 = (i + 1) * slice - gap / 2;
-          return (
-            <path
-              key={`s${i}`}
-              className={`signature-slice${d > 0 ? " is-hit" : ""}`}
-              d={sector(R_INNER, R_OUTER, a0, a1)}
-            />
-          );
-        })}
+        {assinatura.map(([angle, d], i) => (
+          <path
+            key={`s${i}`}
+            className={`signature-slice${d > 0 ? " is-hit" : ""}`}
+            d={sector(R_INNER, R_OUTER, start(angle), end(angle))}
+          />
+        ))}
         {rings.map((d) => (
           <circle key={d} className="signature-ring" cx={C} cy={C} r={radius(d)} />
         ))}
@@ -95,7 +94,7 @@ export default function SignatureView({ assinatura }) {
             <path
               key={`a${i}`}
               className="signature-arc"
-              d={arc(radius(d), i * slice + gap / 2, (i + 1) * slice - gap / 2)}
+              d={arc(radius(d), start(angle), end(angle))}
             >
               <title>{`${angle}°: ${formatCm(d)}`}</title>
             </path>
