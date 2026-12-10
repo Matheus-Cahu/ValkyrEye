@@ -1,74 +1,145 @@
-# Arquitetura inicial
+# Arquitetura e Guia de Construção
+
+Este documento complementa o [README principal](../README.md) com os detalhes de
+arquitetura do **ValkyrEye**, decisões de engenharia, contratos internos,
+roteiro de construção e análise crítica das limitações e evoluções recomendadas.
 
 ## Fluxo de dados
 
 ```text
-HC-SR04 + servo
-      │
-ESP32 do sensor ── LoRa ──> ESP32 da central ── USB/serial ──> Raspberry Pi
-                                                                      │
-                                                    Wi-Fi: DJI Tello + câmera
-                                                                      │
-                                                        imagens + metadados
-                                                                      │
-                                                            serviço na nuvem
+ ┌──────────────────────┐   LoRa 915 MHz    ┌──────────────────────────┐
+ │ Radar (ScannerLoRa)  │ ─────────────────▶│ Central (receptor.ino)   │
+ │ Heltec V3 + HC-SR04  │  DETECT,2,85.4    │ Heltec V3                │
+ │ + servo              │                   └───┬──────────────▲───────┘
+ └──────────────────────┘                       │ HTTP/JSON     │ BLE
+                                                │ (Wi-Fi)       │ missão + vídeo
+             ESP32 com Wi-Fi (opcional)         ▼               ▼
+             ── MQTT ──▶ ┌──────────────┐  ┌──────────┐  ┌──────────────────────┐
+                         │ mqtt         │─▶│ api      │  │ Base (ControleDrone) │
+                         │ Mosquitto    │  │ Express 5│  │ ESP32                │
+                         └──────────────┘  └────┬─────┘  └──────────┬───────────┘
+                                                │ SQL               │ Wi-Fi (SDK UDP)
+                         ┌──────────────┐  ┌────▼─────┐  ┌──────────▼───────────┐
+     Google Earth  ◀──── │ painel React │─▶│ db       │  │ DJI Tello            │
+     Engine (satélite)   │ valkyreye    │  │ Postgres │  │ vídeo H.264 :11111   │
+                         └──────────────┘  └──────────┘  └──────────────────────┘
 ```
-
-O ESP32 do sensor filtra leituras instáveis antes de emitir um alerta. A central
-confirma o recebimento pelo rádio. O Raspberry Pi elimina alertas duplicados,
-consulta o cadastro de sensores e coordena a resposta. A central envia um
-registro por linha via USB/serial. O formato físico da mensagem LoRa e a taxa
-serial serão fechados com os modelos de ESP32 escolhidos.
-
-### Perfil de voo inicial: Tello comum
-
-O Raspberry Pi se conecta ao Wi-Fi do Tello. O SDK usa comandos UDP para
-decolagem, rotação, pouso e ativação do vídeo. O primeiro perfil assume uma
-base de decolagem fixa e uma orientação inicial reproduzível. Cada sensor é
-associado a um **setor visível a partir dessa base** e a uma rotação relativa
-calibrada. O Tello decola, gira, captura imagens da câmera frontal e pousa.
-
-O Tello comum não oferece navegação por coordenadas GPS nem câmera em gimbal.
-Uma direção geográfica registrada no sensor, sozinha, não vira uma rota de voo
-até o alvo. Para observar sensores fora da vista da base serão necessários
-outro método de localização e rotas validadas, ou outro drone. Recursos de
-mission pads pertencem ao Tello EDU e não são pressupostos aqui.
-
-Como o Pi usa Wi-Fi para controlar e receber vídeo do Tello, o upload à nuvem
-precisa de outra conexão (Ethernet, celular ou segundo adaptador Wi-Fi) ou ser
-feito depois do pouso e da troca de rede.
 
 ### Perfil atual: ESP32 + BLE
 
-Na implementação atual, o receptor LoRa da central registra a ocorrência na API
-e publica por BLE uma missão com a direção (a partir do norte) e a distância do
-radar. Um ESP32 na base ([Drone/ControleDrone.ino](../Drone/ControleDrone.ino))
-comanda o Tello até o radar, grava 1 s de vídeo, volta e devolve o vídeo ao
-receptor por BLE, que o envia à API (`PUT /ocorrencias/:id/video`). O painel
-mostra o vídeo na janela do radar. Esse perfil depende do posicionamento visual
-do Tello e deve ser validado em distâncias curtas.
+Na implementação principal em operação:
 
-## Cadastro necessário para cada sensor
+1. O nó sensor ([`Radar/ScannerLoRa.ino`](../Radar/ScannerLoRa.ino)) varre 7
+   setores (0° a 180°, passo de 30°), compara com a referência medida no boot e
+   emite `DETECT,<setor>,<distancia_cm>` via LoRa (915 MHz).
+2. A central ([`Radar/receptor/receptor.ino`](../Radar/receptor/receptor.ino))
+   recebe o pacote em uma tarefa FreeRTOS dedicada, coloca em uma fila de 32
+   posições em RAM e publica `POST /ocorrencias` na API.
+3. Com o sistema armado (`A` no Monitor Serial) e o drone ocioso, a central lê
+   a posição polar do radar (`GET /radares/:id`) e anuncia a missão por BLE.
+4. O controlador na base ([`Drone/ControleDrone.ino`](../Drone/ControleDrone.ino))
+   aceita a missão, desliga o BLE para liberar o rádio para o Wi-Fi, conecta-se
+   ao DJI Tello, decola, gira até o azimute do radar, voa a distância cadastrada
+   (em passos de até 300 cm), captura 1 s de H.264 bruto da porta `11111` (a
+   partir do primeiro NAL SPS), retorna de ré, pousa e desliga o Wi-Fi.
+5. O controlador religa o BLE e envia o clipe (até 150 kB) para a central, que
+   faz `PUT /ocorrencias/:id/video?fps=15`. A API converte para MP4 (`ffmpeg`) e
+   grava no PostgreSQL para reprodução no painel React.
 
-| Campo | Uso |
-| --- | --- |
-| `sensor_id` | Identifica o ponto de detecção. |
-| Latitude, longitude e altura | Localiza o sensor no mapa. |
-| Orientação da montagem | Converte o ângulo do servo em direção geográfica. |
-| Limites de varredura | Define o setor observado. |
-| Limiares de distância e tempo | Reduz disparos por uma leitura isolada. |
-| Setor visível da base | Permite verificar se a câmera do Tello pode observar o local. |
-| Rotação relativa do Tello | Orienta a câmera após decolagem na base fixa. |
+### Perfil alternativo (preliminar): Raspberry Pi + USB/serial
 
-O ângulo do servo é relativo à montagem. Para apontar a câmera, o Pi precisa
-combinar esse ângulo com a orientação calibrada do sensor e com a orientação
-inicial do Tello na base. A distância ultrassônica fornece apenas uma
-estimativa de alcance; ela não permite definir um ponto exato para o alvo.
+O coordenador em [`Drone/coordinator.py`](../Drone/coordinator.py) implementa
+uma alternativa baseada em Raspberry Pi conectado por USB/serial à central:
+
+- Lê alertas JSON por linha, valida o setor calibrado, deduplica em SQLite e
+  controla o Tello via `djitellopy`, salvando fotos JPEG e metadados em
+  `outbox/`.
+- Como o Pi usa Wi-Fi para o Tello, o upload para a nuvem exige uma segunda
+  interface de rede ou envio após o pouso (ainda não integrado à API REST).
+- Esse perfil continua útil caso o projeto evolua para vídeos mais longos, maior
+  resolução ou visão computacional local na borda.
+
+### Condições de voo do Tello comum
+
+O Tello comum não oferece GPS nem câmera em gimbal. O voo depende de uma base
+fixa com orientação inicial conhecida (`TELLO_HEADING_DEG`) e do posicionamento
+óptico inferior (VPS), que acumula erro com a distância e requer chão iluminado
+e texturizado. Recursos de *mission pads* pertencem ao Tello EDU e não são
+pressupostos aqui.
+
+---
+
+## Como construir um projeto semelhante
+
+### 1. Hardware e eletrônica do módulo Radar
+
+- **Controlador e rádio:** Heltec WiFi LoRa 32 V3 / V3.1 (ESP32-S3 + SX1262,
+  915 MHz, BW 125 kHz, SF7, CR 4/5, *sync word* privado, preâmbulo 8, TCXO
+  1,8 V).
+- **Sensoriamento:** HC-SR04 (5 V) + servo motor (ex.: SG90, 5 V).
+- **Proteção de nível lógico (obrigatória):** o pino `ECHO` do HC-SR04 opera em
+  5 V e o ESP32-S3 aceita no máximo 3,3 V. Use um divisor resistivo no `ECHO`
+  (na revisão de PCI da branch `Radar`: `1 kΩ` em série + `1 kΩ + 820 Ω` para
+  GND, resultando em ~3,23 V).
+- **Alimentação:** forneça 5 V dedicados capazes de absorver picos de corrente do
+  servo sem causar *brownout* na Heltec.
+- **Pinagem oficial (`Radar/ScannerLoRa.ino`):** `TRIG=GPIO19`, `ECHO=GPIO20`,
+  `SERVO=GPIO21` (e LoRa interno `NSS=8`, `SCK=9`, `MOSI=10`, `MISO=11`,
+  `RESET=12`, `BUSY=13`, `DIO1=14`).
+  > **Nota:** `Cloud/ScannerLoRa.ino` é um arquivo legado com pinagem antiga
+  > (`5, 6, 4`); use sempre `Radar/ScannerLoRa.ino`. Além disso, `GPIO21` na
+  > Heltec V3 coincide com `OLED_RST` — se o display OLED for usado em revisões
+  > futuras, mova o sinal do servo para outro GPIO livre.
+- **Encapsulamento e PCI:** modelos 3D estão em [`modelagem 3d/`](../modelagem%203d/README.md)
+  e o projeto KiCad completo está em desenvolvimento na branch `Radar`
+  (`Radar/PCI-Encapsulamento/`).
+
+### 2. Cadastro do radar e contrato de protocolo
+
+Cada radar cadastrado na tabela `radares` possui:
+
+| Campo | Tipo / Regra | Uso |
+| --- | --- | --- |
+| `id` | `TEXT` (`^[A-Za-z0-9_-]{1,64}$`) | Identificador do sensor (ex.: `radar-01`) |
+| `distancia` | `DOUBLE PRECISION` (> 0) | Distância em metros até a central/base |
+| `direcao` | `DOUBLE PRECISION` ([0, 360)) | Azimute em graus a partir do norte, sentido horário (90 = leste) |
+
+#### Protocolo BLE (Central ↔ Controlador do Drone)
+
+- **Service UUID:** `4fafc201-1fb5-459e-8fcc-c5c9c331914b` (MTU 247 B).
+- **Característica de Missão (`c3b5f3a4-8f43-4c55-9d7e-3b8f2a6d1e90`):**
+  `IDLE` -> `MISSION,<id>,<direcao°>,<distancia_m>` -> `ACK,<id>` ->
+  `WAIT,<id>` -> `RECEIVED,<id>` (ou `FAIL,<id>,<motivo>` / `ERROR,<id>,<motivo>`).
+- **Característica de Vídeo (`beb5483e-36e1-4688-b7f5-ea07361b26a8`):** escrita
+  com resposta iniciando por um cabeçalho binário de **8 bytes** (`uint32`
+  `ocorrencia_id` + `uint32` `tamanho_bytes`, little-endian), seguido dos blocos
+  de até `min(MTU - 3, 240)` bytes. Timeouts: 60 s para `ACK` e 5 min para
+  entrega do vídeo.
+
+### 3. Infraestrutura Cloud e validação incremental
+
+Suba a stack Docker (`db` PostgreSQL 17, `mqtt` Mosquitto 2.0 e `api` Express 5 +
+`ffmpeg`) e o painel React em [`Cloud/`](../Cloud/README.md). Para validar um
+build novo com segurança, teste em 4 camadas:
+
+1. **Cloud isolada:** cadastrar `radar-01` e testar `POST /ocorrencias` e
+   `PUT /ocorrencias/:id/video` com `curl` + `ffmpeg`.
+2. **LoRa -> API (sistema desarmado):** rodar `ScannerLoRa.ino` +
+   `receptor.ino` e confirmar HTTP `201` e renderização dos arcos no painel.
+3. **BLE -> Tello isolado:** usar
+   [`Radar/ReceptorLoRa_drone/ReceptorLoRa_drone.ino`](../Radar/ReceptorLoRa_drone/ReceptorLoRa_drone.ino)
+   + [`Drone/ControleDrone.ino`](../Drone/ControleDrone.ino) (comando `M`) em
+   área livre de pelo menos 2 m de raio.
+4. **Integração ponta a ponta:** voltar ao `receptor.ino`, calibrar a posição
+   do radar e `TELLO_HEADING_DEG`, armar com `A` e testar o fluxo completo.
+
+---
 
 ## Contrato lógico do alerta (versão 1)
 
-Este é o conteúdo lógico a transportar. O empacotamento para LoRa pode ser
-compactado depois, sem alterar o significado dos campos.
+Atualmente o rádio LoRa trafega apenas `DETECT,<setor>,<distancia_cm>` (o que
+limita a central a um único transmissor e não garante entrega). A especificação
+alvo para suportar múltiplos radares, deduplicação e confirmação no rádio é:
 
 ```json
 {
@@ -82,79 +153,53 @@ compactado depois, sem alterar o significado dos campos.
 }
 ```
 
-- A chave `sensor_id` + `sequence` identifica um alerta para deduplicação.
-- A central acrescenta o horário de recebimento. O sensor só fornece horário
-  próprio se houver sincronização de relógio.
-- A central confirma o recebimento ao sensor. O sensor pode retransmitir após
-  um prazo, sempre com o mesmo número de sequência.
-- A aplicação registra intensidade do sinal e erros de comunicação na central
-  quando esses dados estiverem disponíveis.
-- Mensagens devem ter validação de versão, tamanho e integridade. A proteção
-  contra alertas falsificados será definida junto com o formato do rádio.
+- A chave `(sensor_id, sequence)` identifica cada alerta para deduplicação na
+  central e na API.
+- O empacotamento físico em LoRa pode ser binário ou compacto sem alterar o
+  significado dos campos.
+- A central confirma o recebimento ao sensor; em caso de perda, o sensor
+  retransmite mantendo o mesmo `sequence`.
+- A central acrescenta o horário de recebimento caso o nó de campo não tenha
+  relógio sincronizado.
 
-## Resposta a um alerta
-
-1. **Receber:** validar mensagem, registrar evento e descartar duplicatas.
-2. **Conferir:** checar sensor cadastrado, distância, setor, alertas recentes,
-   condições do drone e disponibilidade do operador.
-3. **Preparar missão:** verificar se o sensor corresponde a um setor visível da
-   base e carregar a rotação relativa calibrada para o Tello.
-4. **Voar automaticamente:** após condições de segurança e habilitação do
-   sistema, decolar, girar, registrar imagens e pousar. Um operador deve poder
-   interromper a operação e comandar o pouso.
-5. **Capturar:** associar fotos ou vídeos ao alerta, à posição do drone e ao
-   horário da captura. No Tello, as imagens vêm do fluxo de vídeo recebido
-   pelo Pi, não de um cartão no drone.
-6. **Enviar:** guardar localmente até a nuvem confirmar o recebimento; repetir
-   uploads interrompidos sem criar eventos duplicados.
-7. **Analisar:** classificar como `pessoa`, `animal`, `outro` ou `inconclusivo`,
-   com pontuação e revisão humana para resultados incertos.
-
-Estados sugeridos para o coordenador do Pi: `DESARMADO`, `OCIOSO`,
-`ALERTA_RECEBIDO`, `VALIDANDO`, `DECOLANDO`, `OBSERVANDO`, `POUSANDO`, `ENVIANDO`
-e `FINALIZADO`/`FALHA`. Um segundo alerta durante um voo entra em fila ou é
-agregado ao evento em curso; ele não inicia outra decolagem simultânea.
+---
 
 ## Condições para operação em campo
 
-Antes de cada voo, conferir bateria, conexão e estado do Tello, área permitida,
-obstáculos, iluminação, vento e disponibilidade de uma área livre para pouso.
-O sistema inicia desarmado; uma pessoa habilita a operação no local, e os
-alertas válidos passam a disparar decolagens automáticas. Bateria baixa, perda
-de conexão ou falha de câmera impedem uma nova decolagem. Uma falha durante o
-voo exige tentativa de pouso e alerta ao operador; não se deve presumir um
-retorno por GPS. A parada de emergência corta os motores e só deve ser usada
-quando pousar não for possível.
+- O sistema sempre inicia **desarmado**; o operador habilita voos no local após
+  conferir bateria do Tello (recomendado > 50–60% para evitar queda de tensão na
+  decolagem), temperatura do drone, iluminação/textura do piso, vento e área
+  livre de obstáculos.
+- Ocorrências durante um voo ativo são registradas na API sem disparar uma
+  segunda decolagem simultânea.
+- Qualquer falha no deslocamento de ida ou volta deve comandar pouso imediato
+  onde o drone estiver; `emergency` (corte dos motores) só é aceitável se o
+  pouso não for possível.
+- O envio do vídeo à nuvem acontece após o pouso e não pode impedir o retorno
+  seguro do drone.
 
-O upload e a classificação são posteriores à captura: uma indisponibilidade da
-nuvem não deve impedir o retorno do drone. Imagens e resultados precisam de
-regras de acesso e retenção adequadas ao local de operação.
+---
 
-## Sequência de implementação
+## Análise crítica e evoluções recomendadas
 
-1. **Radar:** leituras com filtragem, calibração do servo e alerta LoRa com
-   confirmação e retransmissão.
-2. **Central:** receptor LoRa, validação da mensagem e passagem ao Pi.
-3. **Pi sem voo:** cadastro de sensores, deduplicação, registro de eventos e
-   simulação do fluxo completo com imagens de exemplo.
-4. **Drone:** conectar o Pi ao Tello, capturar vídeo, calibrar a base e os
-   setores, e validar uma missão curta em ambiente controlado antes de armar
-   as decolagens por alerta.
-5. **Nuvem:** receber imagens, registrar metadados e acrescentar classificação.
-6. **Campo:** calibrar setores, ajustar limiares e medir falsos alertas, alcance
-   do rádio, tempo de resposta e qualidade das imagens.
+Pontos de atenção identificados no protótipo atual que devem ser endereçados em
+versões futuras ou projetos derivados:
 
-## Decisões pendentes
+| Camada | Limitação / Risco atual | Evolução recomendada |
+| --- | --- | --- |
+| **Sensoriamento (HC-SR04)** | Calibração com 1 única leitura no boot, `delta = 3 cm` suscetível a ruído, feixe estreito com zonas cegas entre passos de 30° e alcance ~4 m. | Filtrar com mediana de múltiplas leituras, exigir confirmações consecutivas ou substituir por PIR, ToF/LiDAR ou radar mmWave. |
+| **Mecânica e PCI** | Montar o HC-SR04 fixo na PCI dentro da caixa exige girar todo o conjunto ou torce cabos; `GPIO21` compartilha pino com `OLED_RST`. | Acoplar apenas o sensor no eixo do servo com chicote flexível e liberar `GPIO21` em nova revisão da PCI. |
+| **Protocolo LoRa e Central** | Payload sem `sensor_id`, `sequence` ou ACK; credenciais Wi-Fi, IP do servidor e estado armado em RAM (perdidos ao reiniciar). | Implementar contrato v1 no LoRa e persistir configurações em NVS (`Preferences`) com portal cativo ou botão físico de arme. |
+| **Biblioteca do Drone (`TelloESP32 1.0.1`)** | Comandos de vídeo do SDK 3.0 (`setresolution`/`setfps`/`setbitrate`) falham em Tello comum; timeout de estado de 1 s trava `connected = false`; `takeoff` tem timeout de 10 s; `land()` é ignorado se `is_flying` for `false`; `streamoff()` tem risco de falha de tarefa FreeRTOS. | Enviar comandos UDP do Tello diretamente (ou corrigir a biblioteca) com timeout >= 20 s no `takeoff`, `.trim()` nas respostas, `sendCommand("land")` no failsafe e verificação de versão de SDK. |
+| **Aeronave** | Tello não tem GPS, depende do sensor óptico e superaquece parado aguardando missão na base. | Manter o Tello apenas para prototipagem/ambientes controlados; migrar para plataforma com GPS/RTK e controle de alimentação em operação externa. |
+| **Armazenamento e Escala** | Vídeos MP4 salvos como `BYTEA` no PostgreSQL inflam backups; Sentinel-2 (10 m/px) fica borrado em escalas de poucos metros. | Mover objetos de vídeo para S3/MinIO guardando apenas a referência no banco; suportar mapa local/planta para áreas curtas. |
+| **Segurança e IA** | API sem autenticação/CORS, HTTP/MQTT sem TLS e classificação (`pessoa`, `animal`, `outro`, `inconclusivo`) ainda manual. | Adicionar autenticação e TLS via proxy reverso e integrar worker assíncrono de visão computacional (ex.: YOLO) na Cloud. |
 
-- Modelo do ESP32 LoRa e frequência/região de operação.
-- Modelo exato do Tello (comum ou EDU) e versão do firmware.
-- Identificação da porta USB/serial e velocidade configurada na central.
-- Posição da base, orientação inicial, setores visíveis e área de pouso.
-- Conexão de rede para upload após ou durante o voo.
-- Provedor de nuvem e destino de armazenamento das imagens.
+---
 
-## Referências do Tello
+## Referências
 
-- [Documentação oficial do Tello SDK 1.3](https://dl-cdn.ryzerobotics.com/downloads/tello/20180910/Tello%20SDK%20Documentation%20EN_1.3.pdf): comandos de voo e vídeo.
-- [Manual oficial do Tello](https://dl-cdn.ryzerobotics.com/downloads/Tello/20180404/Tello_User_Manual_V1.2_EN.pdf): posicionamento visual e condições de operação.
-- [DJITelloPy](https://github.com/damiafuentes/DJITelloPy): biblioteca Python que implementa o SDK e distingue recursos do Tello EDU.
+- [Documentação oficial do Tello SDK 1.3](https://dl-cdn.ryzerobotics.com/downloads/tello/20180910/Tello%20SDK%20Documentation%20EN_1.3.pdf)
+- [Tello SDK 3.0 (RoboMaster TT)](https://dl.djicdn.com/downloads/RoboMaster+TT/Tello_SDK_3.0_User_Guide_en.pdf)
+- [Manual oficial do Tello](https://dl-cdn.ryzerobotics.com/downloads/Tello/20180404/Tello_User_Manual_V1.2_EN.pdf)
+- [DJITelloPy](https://github.com/damiafuentes/DJITelloPy)
